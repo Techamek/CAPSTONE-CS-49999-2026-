@@ -722,6 +722,23 @@ def admin_logout():
 @app.route('/admin/dashboard')
 @login_required
 def admin_dashboard():
+    def auto_delete_past_events():
+        cutoff = date.today() - timedelta(days=30)
+        deleted_count = Event.query.filter(
+            Event.event_date <= cutoff,
+        ).delete(synchronize_session=False)
+        db.session.commit()
+        if deleted_count > 0:
+            app.logger.info(
+                'Deleted %s events.',
+                deleted_count,
+            )
+            flash(
+                f'Deleted {deleted_count} past events '
+                'from 30 or more days ago.',
+                'success',
+            )
+    auto_delete_past_events()
     return render_template('dashboard.html')
 
 
