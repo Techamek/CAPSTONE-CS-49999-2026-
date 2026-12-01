@@ -726,6 +726,10 @@ def handle_rate_limit(error):
     if request.endpoint == 'forgot_password':
         flash('Too many resend code attempts. Please wait 15 minutes before trying again.', 'error')
         return redirect(url_for('admin_login'))
+    if request.endpoint == 'reset_password':
+        remove_session_data()
+        flash('Too many reset password attempts. Please wait 10 minutes before trying again.', 'error')
+        return redirect(url_for('admin_login'))
     return error
 
 @app.route('/admin/login', methods=['GET', 'POST'])
@@ -754,8 +758,6 @@ def forgot_password():
             session['password_reset_admin_id'] = admin.id
             session['password_reset_code_hash'] = hashlib.sha256(code.encode()).hexdigest()
             session['password_reset_expiration_time'] = (datetime.utcnow() + timedelta(minutes=10)).timestamp()
-            session['password_reset_attempts'] = 0
-
             if email_configured():
                 send_email(
                     admin.email,
@@ -769,35 +771,30 @@ def forgot_password():
                 flash('Verification code sent to email.', 'success')
                 return redirect(url_for('reset_password'))
             else:
-                flash('Verification code could not be sent.', 'error')
+                flash('If the username is valid, a verification code was sent to your email', 'success')
                 return redirect(url_for('admin_login'))
         else:
             flash('If the username is valid, a verification code was sent to your email', 'success')
             return redirect(url_for('admin_login'))
     return render_template('forgot_password.html', form=form)
 
+def remove_session_data():
+    session.pop('password_reset_admin_id', None)
+    session.pop('password_reset_code_hash', None)
+    session.pop('password_reset_expiration_time', None)
 
 @app.route('/admin/reset-password', methods=['GET', 'POST'])
+@limiter.limit('5 per 10 minutes', methods=['POST'])
 def reset_password():
     admin_id = session.get('password_reset_admin_id')
     code_hash = session.get('password_reset_code_hash')
     expiration_time = session.get('password_reset_expiration_time')
     if expiration_time is None or datetime.utcnow().timestamp() > expiration_time:
-        #remove session data
-        session.pop('password_reset_admin_id', None)
-        session.pop('password_reset_code_hash', None)
-        session.pop('password_reset_expiration_time', None)
-        session.pop('password_reset_attempts', None)
+        remove_session_data()
         flash('Verification code has expired. Please request a new verification code.', 'error')
         return redirect(url_for('forgot_password'))
     form = ResetPasswordForm()
     if form.validate_on_submit():
-        attempts = session.get('password_reset_attempts', 0)
-        if attempts >= 5:
-            flash('Reached attempt limit. Please request a new verification code.', 'error')
-            return redirect(url_for('forgot_password'))
-        session['password_reset_attempts'] = attempts + 1
-
         entered_hash = hashlib.sha256(form.code.data.strip().encode()).hexdigest()
         if not secrets.compare_digest(entered_hash, code_hash):
             flash('Invalid verification code.', 'error')
@@ -807,11 +804,7 @@ def reset_password():
             if admin:
                 admin.set_password(form.password.data)
             db.session.commit()
-            #remove session data
-            session.pop('password_reset_admin_id', None)
-            session.pop('password_reset_code_hash', None)
-            session.pop('password_reset_expiration_time', None)
-            session.pop('password_reset_attempts', None)
+            remove_session_data()
             flash('Your password has been reset.', 'success')
             return redirect(url_for('admin_login'))
     return render_template('reset_password.html', form=form)
