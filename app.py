@@ -1,5 +1,7 @@
 import json
 import os
+import secrets
+import hashlib
 from datetime import datetime, date, time, timedelta
 from http.client import HTTPException
 from urllib.error import HTTPError, URLError
@@ -587,10 +589,27 @@ class LoginForm(FlaskForm):
     submit = SubmitField('Log In')
 
 
+class ForgotPasswordForm(FlaskForm):
+    username = StringField('Username', validators=[DataRequired(), Length(max=80)])
+    submit = SubmitField('Send Verification Code')
+
+class ResetPasswordForm(FlaskForm):
+    code = StringField('Verification Code', validators=[
+        DataRequired(),
+        Length(min=6, max=6, message='Code must be 6 digits.'),
+        ])
+    password = PasswordField('New Password', validators=[DataRequired(), Length(min=15)])
+    confirm = PasswordField('Confirm New Password', validators=[
+        DataRequired(),
+        EqualTo('password', message='Passwords must match.'),
+    ])
+    submit = SubmitField('Reset Password')
+
+
 class AddAdminForm(FlaskForm):
     username = StringField('Username', validators=[DataRequired(), Length(max=80)])
     email = StringField('Email', validators=[DataRequired(), Length(max=120)])
-    password = PasswordField('Password', validators=[DataRequired(), Length(min=8)])
+    password = PasswordField('Password', validators=[DataRequired(), Length(min=15)])
     confirm = PasswordField('Confirm Password', validators=[DataRequired(), EqualTo('password')])
     submit = SubmitField('Create Admin')
 
@@ -705,6 +724,79 @@ def admin_login():
             return redirect(next_page or url_for('admin_dashboard'))
         flash('Invalid username or password.', 'error')
     return render_template('login.html', form=form)
+
+
+@app.route('/admin/forgot-password', methods=['GET', 'POST'])
+def forgot_password():
+    form = ForgotPasswordForm()
+    if form.validate_on_submit():
+        admin = Admin.query.filter_by(username=form.username.data.strip()).first()
+        if admin:
+            code = f'{secrets.randbelow(1000000):06d}'
+            session['password_reset_admin_id'] = admin.id
+            session['password_reset_code_hash'] = hashlib.sha256(code.encode()).hexdigest()
+            session['password_reset_expiration_time'] = (datetime.utcnow() + timedelta(minutes=10)).timestamp()
+            session['password_reset_attempts'] = 0
+
+            if email_configured():
+                send_email(
+                    admin.email,
+                    'Your admin password reset code',
+                    f'Hi {admin.username},\n\n'
+                    f'Use this verification code to reset your password:\n\n'
+                    f'{code}\n\n'
+                    f'This code expires in 10 minutes. '
+                    f'Coco Cafe',
+                )
+                flash('Verification code sent to email.', 'success')
+                return redirect(url_for('reset_password'))
+            else:
+                flash('Verification code could not be sent.', 'error')
+                return redirect(url_for('admin_login'))
+        else:
+            flash('If the username is valid, a verification code was sent to your email', 'success')
+            return redirect(url_for('admin_login'))
+    return render_template('forgot_password.html', form=form)
+
+
+@app.route('/admin/reset-password', methods=['GET', 'POST'])
+def reset_password():
+    admin_id = session.get('password_reset_admin_id')
+    code_hash = session.get('password_reset_code_hash')
+    expiration_time = session.get('password_reset_expiration_time')
+    if expiration_time is None or datetime.utcnow().timestamp() > expiration_time:
+        #remove session data
+        session.pop('password_reset_admin_id', None)
+        session.pop('password_reset_code_hash', None)
+        session.pop('password_reset_expiration_time', None)
+        session.pop('password_reset_attempts', None)
+        flash('Verification code has expired. Please request a new verification code.', 'error')
+        return redirect(url_for('forgot_password'))
+    form = ResetPasswordForm()
+    if form.validate_on_submit():
+        attempts = session.get('password_reset_attempts', 0)
+        if attempts >= 5:
+            flash('Reached attempt limit. Please request a new verification code.', 'error')
+            return redirect(url_for('forgot_password'))
+        session['password_reset_attempts'] = attempts + 1
+
+        entered_hash = hashlib.sha256(form.code.data.strip().encode()).hexdigest()
+        if not secrets.compare_digest(entered_hash, code_hash):
+            flash('Invalid verification code.', 'error')
+            return render_template('reset_password.html', form=form)
+        else:
+            admin = db.session.get(Admin, admin_id)
+            if admin:
+                admin.set_password(form.password.data)
+            db.session.commit()
+            #remove session data
+            session.pop('password_reset_admin_id', None)
+            session.pop('password_reset_code_hash', None)
+            session.pop('password_reset__expiration_time', None)
+            session.pop('password_reset_attempts', None)
+            flash('Your password has been reset.', 'success')
+            return redirect(url_for('admin_login'))
+    return render_template('reset_password.html', form=form)
 
 
 @app.route('/admin/logout')
