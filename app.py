@@ -316,9 +316,10 @@ class Availability:
         length = timedelta(hours=duration_hours)
         now = datetime.now()
         busy = self.busy.get(d, [])
-        #Event exists on date, cannot schedule
-        if busy:
-            return []
+        if session['allow_mult_events'] == False :
+            #Event exists on date, cannot schedule
+            if busy:
+                return []
         out = []
         t = datetime.combine(d, win[0])
         while t + length <= day_close:
@@ -796,7 +797,7 @@ def admin_pending_count():
 def approve_event(event_id):
     event = Event.query.get_or_404(event_id)
     clash = event_conflicts(event)
-    if clash:
+    if clash and session['allow_mult_events'] == False:
         flash(f'Cannot approve "{event.title}": it overlaps the approved event "{clash[0].title}".', 'error')
         return redirect(url_for('admin_pending'))
     event.status = 'approved'
@@ -856,6 +857,15 @@ def set_auto_delete_old_events():
         flash('Automatic deletion disabled.', 'success')
     return redirect(url_for('admin_events'))
 
+@app.route('/admin/events/enable-multiple-events-per-day', methods=['POST'])
+@login_required
+def enable_mult_events_per_day():
+    session['allow_mult_events'] = request.form.get('allow_mult_events') == 'on'
+    if session['allow_mult_events']:
+        flash('Multiple events per day enabled.', 'success')
+    else:
+        flash('Multiple events per day disabled.', 'success')
+    return redirect(url_for('admin_events'))
 
 @app.route('/admin/events/<int:event_id>/edit', methods=['GET', 'POST'])
 @login_required
@@ -885,7 +895,7 @@ def edit_event(event_id):
             for key, value in calculate_price(event.guest_count, event.duration_hours).items():
                 setattr(event, key, value)
             clash = event_conflicts(event) if event.status == 'approved' else []
-        if clash:
+        if clash and session['allow_mult_events'] == False:
             db.session.rollback()
             form.event_date.errors.append(
                 f'"{clash[0].title}" is already approved for that day. Pick another date.')
