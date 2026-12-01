@@ -19,6 +19,8 @@ from wtforms import (
 from wtforms.validators import DataRequired, Length, EqualTo, NumberRange, ValidationError, Optional, Regexp
 from werkzeug.security import generate_password_hash, check_password_hash
 from dotenv import load_dotenv
+from flask_limiter import Limiter
+from flask_limiter.util import get_remote_address
 
 load_dotenv()
 
@@ -710,8 +712,22 @@ def api_available_slots():
 # ---------------------------------------------------------------------------
 # Admin auth
 # ---------------------------------------------------------------------------
+limiter = Limiter(
+    get_remote_address,
+    app=app,
+    storage_uri=os.environ.get('RATELIMIT_STORAGE_URI', 'memory://'),
+)
+
+@app.errorhandler(429)
+def handle_rate_limit(error):
+    if request.endpoint == 'admin_login':
+        flash('Too many login attempts. Please wait 15 minutes before trying again.', 'error')
+        return redirect(url_for('admin_login'))
+    return error
+
 
 @app.route('/admin/login', methods=['GET', 'POST'])
+@limiter.limit('5 per 15 minutes', methods=['POST'])
 def admin_login():
     if current_user.is_authenticated:
         return redirect(url_for('admin_dashboard'))
