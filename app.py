@@ -723,8 +723,10 @@ def handle_rate_limit(error):
     if request.endpoint == 'admin_login':
         flash('Too many login attempts. Please wait 15 minutes before trying again.', 'error')
         return redirect(url_for('admin_login'))
+    if request.endpoint == 'forgot_password':
+        flash('Too many resend code attempts. Please wait 15 minutes before trying again.', 'error')
+        return redirect(url_for('admin_login'))
     return error
-
 
 @app.route('/admin/login', methods=['GET', 'POST'])
 @limiter.limit('5 per 15 minutes', methods=['POST'])
@@ -741,8 +743,8 @@ def admin_login():
         flash('Invalid username or password.', 'error')
     return render_template('login.html', form=form)
 
-
 @app.route('/admin/forgot-password', methods=['GET', 'POST'])
+@limiter.limit('5 per 15 minutes', methods=['POST'])
 def forgot_password():
     form = ForgotPasswordForm()
     if form.validate_on_submit():
@@ -808,7 +810,7 @@ def reset_password():
             #remove session data
             session.pop('password_reset_admin_id', None)
             session.pop('password_reset_code_hash', None)
-            session.pop('password_reset__expiration_time', None)
+            session.pop('password_reset_expiration_time', None)
             session.pop('password_reset_attempts', None)
             flash('Your password has been reset.', 'success')
             return redirect(url_for('admin_login'))
