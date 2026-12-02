@@ -2,6 +2,7 @@ import json
 import os
 import secrets
 import hashlib
+import hmac
 from datetime import datetime, date, time, timedelta
 from http.client import HTTPException
 from urllib.error import HTTPError, URLError
@@ -179,6 +180,14 @@ class Admin(db.Model, UserMixin):
 
     def check_password(self, password):
         return check_password_hash(self.password_hash, password)
+
+
+class PasswordResetCode(db.Model):
+    __tablename__ = 'password_reset_codes'
+    admin_id = db.Column(db.Integer, db.ForeignKey('admins.id'), primary_key=True)
+    code_hash = db.Column(db.String(64), nullable=False)
+    expires_at = db.Column(db.DateTime, nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
 
 
 class Event(db.Model):
@@ -727,7 +736,7 @@ def handle_rate_limit(error):
         flash('Too many resend code attempts. Please wait 15 minutes before trying again.', 'error')
         return redirect(url_for('admin_login'))
     if request.endpoint == 'reset_password':
-        remove_session_data()
+        delete_password_reset_code_data()
         flash('Too many reset password attempts. Please wait 10 minutes before trying again.', 'error')
         return redirect(url_for('admin_login'))
     return error
@@ -755,9 +764,19 @@ def forgot_password():
         admin = Admin.query.filter_by(username=form.username.data.strip()).first()
         if admin:
             code = f'{secrets.randbelow(1000000):06d}'
+            reset_code = db.session.get(PasswordResetCode, admin.id)
+            if reset_code is None:
+                reset_code = PasswordResetCode(admin_id=admin.id)
+                db.session.add(reset_code)
+            #encrypt the code using HMAC & SHA256
+            reset_code.code_hash = hmac.new(
+                app.config['SECRET_KEY'].encode(),
+                code.encode(),
+                hashlib.sha256,
+            ).hexdigest()
+            reset_code.expires_at = datetime.utcnow() + timedelta(minutes=10)
+            db.session.commit()
             session['password_reset_admin_id'] = admin.id
-            session['password_reset_code_hash'] = hashlib.sha256(code.encode()).hexdigest()
-            session['password_reset_expiration_time'] = (datetime.utcnow() + timedelta(minutes=10)).timestamp()
             if email_configured():
                 send_email(
                     admin.email,
@@ -778,33 +797,43 @@ def forgot_password():
             return redirect(url_for('admin_login'))
     return render_template('forgot_password.html', form=form)
 
-def remove_session_data():
+def delete_password_reset_code_data():
+    admin_id = session.get('password_reset_admin_id')
+    if admin_id is not None:
+        #reset data
+        PasswordResetCode.query.filter_by(admin_id=admin_id).delete(synchronize_session=False)
+        db.session.commit()
+    #remove key from session
     session.pop('password_reset_admin_id', None)
-    session.pop('password_reset_code_hash', None)
-    session.pop('password_reset_expiration_time', None)
 
 @app.route('/admin/reset-password', methods=['GET', 'POST'])
 @limiter.limit('5 per 10 minutes', methods=['POST'])
 def reset_password():
     admin_id = session.get('password_reset_admin_id')
-    code_hash = session.get('password_reset_code_hash')
-    expiration_time = session.get('password_reset_expiration_time')
-    if expiration_time is None or datetime.utcnow().timestamp() > expiration_time:
-        remove_session_data()
+    reset_code = (
+        PasswordResetCode.query.filter_by(admin_id=admin_id).first()
+        if admin_id is not None
+        else None
+    )
+    if reset_code is None or datetime.utcnow() >= reset_code.expires_at:
+        delete_password_reset_code_data()
         flash('Verification code has expired. Please request a new verification code.', 'error')
         return redirect(url_for('forgot_password'))
     form = ResetPasswordForm()
     if form.validate_on_submit():
-        entered_hash = hashlib.sha256(form.code.data.strip().encode()).hexdigest()
-        if not secrets.compare_digest(entered_hash, code_hash):
+        entered_hash = hmac.new(
+            app.config['SECRET_KEY'].encode(),
+            form.code.data.strip().encode(),
+            hashlib.sha256,
+        ).hexdigest()
+        if not secrets.compare_digest(entered_hash, reset_code.code_hash):
             flash('Invalid verification code.', 'error')
             return render_template('reset_password.html', form=form)
         else:
             admin = db.session.get(Admin, admin_id)
             if admin:
                 admin.set_password(form.password.data)
-            db.session.commit()
-            remove_session_data()
+            delete_password_reset_code_data()
             flash('Your password has been reset.', 'success')
             return redirect(url_for('admin_login'))
     return render_template('reset_password.html', form=form)
