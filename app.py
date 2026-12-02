@@ -787,7 +787,7 @@ def forgot_password():
                     f'This code expires in 10 minutes. '
                     f'Coco Cafe',
                 )
-                flash('Verification code sent to email.', 'success')
+                flash('If the username is valid, a verification code was sent to your email', 'success')
                 return redirect(url_for('reset_password'))
             else:
                 flash('If the username is valid, a verification code was sent to your email', 'success')
