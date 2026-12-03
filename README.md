@@ -21,18 +21,35 @@ Admins still see a base-package estimate (space rental + per-person menu + tax +
 
 ## Setup
 
+### For railway deployment:
 Configure `TURNSTILE_SECRET` with the existing widget's secret and
 `TURNSTILE_HOSTNAMES` with the exact hostnames allowed to submit requests. For local
 development, use `localhost,127.0.0.1`; in production, use only the production hostname(s)
 (no scheme or path, and do not include local hostnames). The app fails closed if the secret
 or hostname allowlist is missing. Do not commit the secret.
 
+### ❕ To run locally ❕
+Add the following to .env:
+
+    
+    SECRET_KEY=generated_key
+    DATABASE_URL=sqlite:///dev.db
+    GMAIL_CLIENT_ID=
+    GMAIL_CLIENT_SECRET=
+    GMAIL_REFRESH_TOKEN=
+    TURNSTILE_SECRET=1x0000000000000000000000000000000AA
+    TURNSTILE_SITE_KEY=1x00000000000000000000AA
+
+* Set `SECRET_KEY` to output of `python -c "import secrets; print(secrets.token_hex(32))"`
+* Leave `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_REFRESH_TOKEN` blank
+* DO NOT COMMIT
+
+To run application:
 ```bash
 python -m venv venv && source venv/bin/activate   # Windows: venv\Scripts\activate
 pip install -r requirements.txt
-cp .env.example .env    # SECRET_KEY, DB_USER, DB_PASSWORD, DB_HOST, DB_NAME
-flask init-db
-flask create-admin
+flask init-db 
+flask create-admin # Make a test admin with username, email, pwd
 flask run
 ```
 

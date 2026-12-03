@@ -48,6 +48,9 @@ if ON_RAILWAY and app.config['SECRET_KEY'] == 'change-me-in-.env':
 app.config['TURNSTILE_SITE_KEY'] = os.environ.get(
     'TURNSTILE_SITE_KEY', '0x4AAAAAAFycE5Bm7UFvW4Nc')
 app.config['TURNSTILE_SECRET'] = os.environ.get('TURNSTILE_SECRET', '').strip()
+TURNSTILE_TEST_SECRET = '1x0000000000000000000000000000000AA'
+if ON_RAILWAY and app.config['TURNSTILE_SECRET'] == TURNSTILE_TEST_SECRET:
+    raise RuntimeError('Do not use the Turnstile test secret in deployment.')
 app.config['TURNSTILE_HOSTNAMES'] = {
     hostname.strip().lower().rstrip('.')
     for hostname in os.environ.get(
@@ -593,6 +596,9 @@ def verify_turnstile_response(token, remote_ip=None):
     if not isinstance(result, dict):
         app.logger.error('Turnstile Siteverify returned an invalid response.')
         return False
+
+    if app.config['TURNSTILE_SECRET'] == TURNSTILE_TEST_SECRET:
+        return result.get('success') is True
 
     hostname = result.get('hostname')
     expected_hostnames = app.config['TURNSTILE_HOSTNAMES']
