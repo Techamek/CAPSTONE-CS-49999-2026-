@@ -12,9 +12,6 @@
       {{ form.password.label }}
       {{ form.password() }}
     </div>
-    <div>
-      {{ form.submit(class="btn btn-primary") }}
-      <a class="btn btn-reject" href="{{ url_for('forgot_password') }}">Forgot Password?</a>
-    </div>
+    {{ form.submit(class="btn btn-primary") }}
   </form>
 {% endblock %}
