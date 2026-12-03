@@ -1164,7 +1164,6 @@ def admin_events():
     upcoming = approved.filter(Event.event_date >= today).order_by(Event.event_date, Event.event_time).all()
     past = approved.filter(Event.event_date < today).order_by(Event.event_date.desc()).all()
     allow_mult_events = mult_events_enabled()
-    session['allow_mult_events'] = allow_mult_events
     return render_template(
         'admin_events.html',
         upcoming=upcoming,
@@ -1191,7 +1190,6 @@ def enable_mult_events_per_day():
     enabled = request.form.get('allow_mult_events') == 'on'
     set_setting('allow_mult_events', '1' if enabled else '0')
     db.session.commit()
-    session['allow_mult_events'] = enabled
     if enabled:
         flash('Multiple events per day enabled.', 'success')
     else:
