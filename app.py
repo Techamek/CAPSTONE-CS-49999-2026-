@@ -440,7 +440,10 @@ def event_conflicts(event):
         event_start, event_end = event.start_end()
         time_conflicts = []
         for other in others:
-            other_start, other_end = other.start_end()
+            other_span = other.start_end()
+            if other_span is None:
+                continue
+            other_start, other_end = other_span
             #check if event time overlaps exist
             if event_start < other_end and event_end > other_start:
                 time_conflicts.append(other)
