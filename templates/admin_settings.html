@@ -1,0 +1,115 @@
+{% extends "base.html" %}
+{% block title %}Settings{% endblock %}
+{% block head %}
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-sRIl4kxILFvY47J16cr9ZwB07vP4J8+LH7qKQnuqkuIAvNWLzeN8tE5YBujZqJLB" crossorigin="anonymous">
+  <style>
+    .settings { max-width: 860px; margin: 0 auto; }
+    .settings .card { border-radius: 1rem; }
+    .email-template { border: 1px solid var(--bs-border-color); border-radius: .85rem; margin-bottom: .75rem; background: #fff; }
+    .email-template > summary { list-style: none; cursor: pointer; padding: .9rem 1.1rem; display: flex;
+                                align-items: center; justify-content: space-between; gap: 1rem; }
+    .email-template > summary::-webkit-details-marker { display: none; }
+    .email-template > summary::after { content: "\25BE"; color: var(--bs-secondary-color); transition: transform .2s; }
+    .email-template[open] > summary::after { transform: rotate(180deg); }
+    .email-template[open] > summary { border-bottom: 1px solid var(--bs-border-color); }
+    .email-template .template-body { padding: 1rem 1.1rem 1.1rem; }
+    .email-template textarea { font-family: var(--bs-font-monospace); font-size: .9rem; min-height: 260px; }
+    .placeholder-list code { cursor: pointer; }
+  </style>
+{% endblock %}
+{% block content %}
+<div class="settings py-3">
+  <h1 class="h3 mb-4">Settings</h1>
+
+  <!-- Off-site option -->
+  <div class="card shadow-sm border-0 mb-4">
+    <div class="card-body p-4">
+      <h2 class="h5">Off-site catering</h2>
+      <p class="text-body-secondary mb-3">
+        When this is on, the request form asks guests whether the event is at Coco Cafe or off-site.
+        Off-site guests enter an address and skip the table-layout step.
+      </p>
+      <form method="POST" action="{{ url_for('admin_settings') }}" class="d-flex align-items-center gap-3 flex-wrap">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="action" value="offsite">
+        <div class="form-check form-switch m-0">
+          <input class="form-check-input" type="checkbox" role="switch" id="offsite_enabled"
+                 name="offsite_enabled" {% if offsite_enabled %}checked{% endif %}>
+          <label class="form-check-label" for="offsite_enabled">Offer off-site events on the request form</label>
+        </div>
+        <button type="submit" class="btn btn-primary btn-sm">Save</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Email wording -->
+  <div class="card shadow-sm border-0">
+    <div class="card-body p-4">
+      <h2 class="h5">Automatic emails</h2>
+      <p class="text-body-secondary mb-2">
+        Change the wording of the emails guests receive. Placeholders in curly braces are filled in for each event:
+      </p>
+      <ul class="placeholder-list small mb-3">
+        {% for key, desc in placeholders.items() %}
+          <li><code title="Click to copy">{{ '{' ~ key ~ '}' }}</code> — {{ desc }}</li>
+        {% endfor %}
+      </ul>
+      {% if not email_ready %}
+        <div class="alert alert-warning small">Gmail isn't configured on this server, so no emails are being sent right now. You can still edit the wording.</div>
+      {% endif %}
+
+      {% for t in templates %}
+        <details class="email-template" id="email-{{ t.kind }}" {% if open_kind == t.kind or t.errors %}open{% endif %}>
+          <summary>
+            <span><strong>{{ t.label }}</strong></span>
+            {% if t.is_custom %}<span class="badge text-bg-info ms-auto">Customized</span>{% else %}<span class="badge text-bg-light border ms-auto">Default</span>{% endif %}
+          </summary>
+          <div class="template-body">
+            {% for err in t.errors %}<div class="alert alert-danger py-2 small mb-2">{{ err }}</div>{% endfor %}
+            <form method="POST" action="{{ url_for('admin_settings') }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <input type="hidden" name="action" value="email">
+              <input type="hidden" name="kind" value="{{ t.kind }}">
+              <div class="mb-3">
+                <label class="form-label" for="subject-{{ t.kind }}">Subject</label>
+                <input class="form-control" id="subject-{{ t.kind }}" name="subject" value="{{ t.subject }}" maxlength="{{ subject_max }}" required>
+              </div>
+              <div class="mb-3">
+                <label class="form-label" for="body-{{ t.kind }}">Message</label>
+                <textarea class="form-control" id="body-{{ t.kind }}" name="body" maxlength="{{ body_max }}" required>{{ t.body }}</textarea>
+              </div>
+              <div class="d-flex gap-2 flex-wrap">
+                <button type="submit" class="btn btn-primary">Save email</button>
+                {% if t.is_custom %}
+                  <button type="submit" name="reset" value="1" class="btn btn-outline-secondary" formnovalidate
+                          onclick="return confirm('Replace your wording with the original default email?');">Restore default</button>
+                {% endif %}
+              </div>
+            </form>
+          </div>
+        </details>
+      {% endfor %}
+    </div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+  <script>
+    // Clicking a placeholder inserts it at the cursor in the last-focused subject or message box.
+    (function () {
+      var last = null;
+      document.querySelectorAll('.email-template input[name="subject"], .email-template textarea')
+        .forEach(function (el) { el.addEventListener('focus', function () { last = el; }); });
+      document.querySelectorAll('.placeholder-list code').forEach(function (code) {
+        code.title = 'Click to insert into the box you last clicked in';
+        code.addEventListener('click', function () {
+          if (!last) return;
+          var s = last.selectionStart, e = last.selectionEnd, v = last.value;
+          last.value = v.slice(0, s) + code.textContent + v.slice(e);
+          last.focus();
+          last.selectionStart = last.selectionEnd = s + code.textContent.length;
+        });
+      });
+    })();
+  </script>
+{% endblock %}

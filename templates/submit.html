@@ -139,6 +139,25 @@
             </div>
           </div>
 
+          {% if offsite_enabled %}
+          <fieldset class="mb-3" id="venue-type">
+            <legend class="form-label fs-6 mb-2">{{ form.venue_type.label.text }}</legend>
+            {% for option in form.venue_type %}
+              <div class="form-check form-check-inline">
+                {{ option(class="form-check-input") }}
+                {{ option.label(class="form-check-label") }}
+              </div>
+            {% endfor %}
+          </fieldset>
+          <div class="wz-collapse {% if form.venue_type.data == 'offsite' %}open{% endif %}" id="location-wrap">
+            <div class="mb-3">
+              {{ form.location.label(class="form-label") }}
+              {{ form.location(class="form-control", id="location", placeholder="Street, city, ZIP", autocomplete="street-address", maxlength=200) }}
+              {% for error in form.location.errors %}<div class="invalid-feedback d-block error">{{ error }}</div>{% endfor %}
+            </div>
+          </div>
+          {% endif %}
+
           <div class="mb-2">
             {{ form.description.label(class="form-label") }}
             {{ form.description(class="form-control", rows=3, placeholder="Optional: theme, special requests, anything we should know") }}
@@ -211,7 +230,9 @@
         </section>
 
         <!-- Step 4: Table layout -->
-        <section class="wizard-step" data-step="4" aria-labelledby="step4-title">
+        <!-- Gets data-skip while "Off-site" is chosen on step 1; the wizard passes over it. -->
+        <section class="wizard-step" data-step="4" id="layout-step" aria-labelledby="step4-title"
+                 {% if offsite_enabled and form.venue_type.data == 'offsite' %}data-skip{% endif %}>
           <h2 id="step4-title">Choose a table layout</h2>
           <p class="lead" id="layout-hint">Enter your number of guests on step 1 to see the layouts that fit.</p>
 
@@ -321,6 +342,29 @@
   </script>
   <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onTurnstileLoaded&amp;render=explicit" async defer></script>
   <script>window.LAYOUT_SMALL_GROUP_MAX = {{ small_group_max }};</script>
+  <script>
+    // On-site / off-site: show the address box and mark the table-layout step to be skipped.
+    // Runs before wizard.js so the step is already marked if the page reloads with errors.
+    (function () {
+      var radios = document.querySelectorAll('input[name="venue_type"]');
+      var layoutStep = document.getElementById('layout-step');
+      if (!radios.length || !layoutStep) return;
+      var wrap = document.getElementById('location-wrap');
+      var loc = document.getElementById('location');
+      function update() {
+        var checked = document.querySelector('input[name="venue_type"]:checked');
+        var offsite = !!checked && checked.value === 'offsite';
+        wrap.classList.toggle('open', offsite);
+        loc.required = offsite;
+        loc.tabIndex = offsite ? 0 : -1;
+        if (offsite) layoutStep.setAttribute('data-skip', '');
+        else layoutStep.removeAttribute('data-skip');
+        document.dispatchEvent(new CustomEvent('wizard:steps-changed'));
+      }
+      radios.forEach(function (r) { r.addEventListener('change', update); });
+      update();
+    })();
+  </script>
   <script src="{{ url_for('static', filename='js/submit.js') }}"></script>
   <script src="{{ url_for('static', filename='js/wizard.js') }}"></script>
   <script>
