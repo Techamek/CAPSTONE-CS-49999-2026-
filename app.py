@@ -854,6 +854,25 @@ def admin_logout():
 @app.route('/admin/dashboard')
 @login_required
 def admin_dashboard():
+    def auto_delete_past_events():
+        cutoff = date.today() - timedelta(days=30)
+        deleted_count = Event.query.filter(
+            Event.event_date <= cutoff,
+        ).delete(synchronize_session=False)
+        db.session.commit()
+        if deleted_count > 0:
+            app.logger.info(
+                'Deleted %s events.',
+                deleted_count,
+            )
+            flash(
+                f'Deleted {deleted_count} past events '
+                'from 30 or more days ago.',
+                'success',
+            )
+                    #session variable for auto delete events feature
+    if session.get('auto_delete_old_events'):
+        auto_delete_past_events()
     return render_template('dashboard.html')
 
 
@@ -957,6 +976,17 @@ def admin_events():
     upcoming = approved.filter(Event.event_date >= today).order_by(Event.event_date, Event.event_time).all()
     past = approved.filter(Event.event_date < today).order_by(Event.event_date.desc()).all()
     return render_template('admin_events.html', upcoming=upcoming, past=past, layouts=LAYOUTS)
+
+
+@app.route('/admin/events/auto-delete', methods=['POST'])
+@login_required
+def set_auto_delete_old_events():
+    session['auto_delete_old_events'] = request.form.get('auto_delete_old_events') == 'on'
+    if session['auto_delete_old_events']:
+        flash('Automatic deletion enabled.', 'success')
+    else:
+        flash('Automatic deletion disabled.', 'success')
+    return redirect(url_for('admin_events'))
 
 
 @app.route('/admin/events/<int:event_id>/edit', methods=['GET', 'POST'])
