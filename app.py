@@ -276,6 +276,7 @@ class Setting(db.Model):
     __tablename__ = 'settings'
     key = db.Column(db.String(64), primary_key=True)
     value = db.Column(db.Text, nullable=True)
+    mult_events_per_day = db.Column(db.Boolean, nullable=False, default=False)
 
 
 def get_setting(key, default=None):
@@ -1030,7 +1031,7 @@ def set_auto_delete_old_events():
 @app.route('/admin/events/enable-multiple-events-per-day', methods=['POST'])
 @login_required
 def enable_mult_events_per_day():
-    session['allow_mult_events'] = request.form.get('allow_mult_events') == 'on'
+    Setting.filter = request.form.get('allow_mult_events') == 'on'
     if session['allow_mult_events']:
         flash('Multiple events per day enabled.', 'success')
     else:
