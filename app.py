@@ -3,14 +3,16 @@ import os
 import secrets
 import hashlib
 import hmac
+import re
 from datetime import datetime, date, time, timedelta
 from http.client import HTTPException
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from flask import Flask, render_template, redirect, url_for, flash, request, jsonify, session
+from flask import Flask, render_template, redirect, url_for, flash, request, jsonify, session, abort
 from flask_sqlalchemy import SQLAlchemy
+from sqlalchemy import false as sa_false, inspect as sa_inspect, text as sa_text
 from flask_login import LoginManager, login_user, logout_user, login_required, current_user, UserMixin
 from flask_wtf import FlaskForm, CSRFProtect
 from wtforms import (
@@ -122,9 +124,18 @@ LAYOUTS = {
 }
 LAYOUT_SMALL_GROUP_MAX = 35
 
+# "Not sure yet": valid for any guest count; staff help the guest pick a layout later.
+LAYOUT_UNSURE = 'unsure'
+LAYOUT_UNSURE_LABEL = 'Not sure yet'
+LAYOUT_UNSURE_IMAGE = 'img/layout-unsure.svg'
+
 
 def layout_group_for(guest_count):
     return '35' if guest_count <= LAYOUT_SMALL_GROUP_MAX else '50'
+
+
+def group_max_seats(group):
+    return max(v['seats'] for v in LAYOUTS.values() if v['group'] == group)
 
 
 # ---------------------------------------------------------------------------
@@ -209,7 +220,9 @@ class Event(db.Model):
     event_type = db.Column(db.String(50), nullable=True)
     guest_count = db.Column(db.Integer, nullable=True)
     duration_hours = db.Column(db.Float, nullable=True)
-    layout_choice = db.Column(db.String(10), nullable=True)   # key into LAYOUTS, e.g. '35-B'
+    layout_choice = db.Column(db.String(10), nullable=True)   # key into LAYOUTS, 'unsure', or None (off-site)
+    # Off-site catering: the event happens at `location`, so no table layout applies.
+    is_offsite = db.Column(db.Boolean, default=False, server_default=sa_false(), nullable=False)
 
     # Admin-only base-package estimate
     space_rental_total = db.Column(db.Numeric(10, 2), nullable=True)
@@ -223,7 +236,19 @@ class Event(db.Model):
     reviewer = db.relationship('Admin', foreign_keys=[reviewed_by])
 
     def layout_info(self):
+        """The chosen LAYOUTS entry, or None for off-site / 'not sure yet' / no choice."""
+        if self.is_offsite:
+            return None
         return LAYOUTS.get(self.layout_choice)
+
+    def layout_text(self):
+        """Human-readable layout line for emails and the admin calendar."""
+        if self.is_offsite:
+            return 'Not needed (off-site)'
+        if self.layout_choice == LAYOUT_UNSURE:
+            return LAYOUT_UNSURE_LABEL
+        info = LAYOUTS.get(self.layout_choice)
+        return f"{info['label']} ({info['seats']} seats)" if info else ''
 
     def start_end(self):
         if not self.event_time:
@@ -251,6 +276,46 @@ class DateOverride(db.Model):
     open_time = db.Column(db.Time, nullable=True)
     close_time = db.Column(db.Time, nullable=True)
     note = db.Column(db.String(200), nullable=True)
+
+
+class Setting(db.Model):
+    """Simple key/value store for admin-editable settings (off-site toggle, email text)."""
+    __tablename__ = 'settings'
+    key = db.Column(db.String(64), primary_key=True)
+    value = db.Column(db.Text, nullable=True)
+
+
+def get_setting(key, default=None):
+    row = db.session.get(Setting, key)
+    return row.value if row is not None and row.value is not None else default
+
+
+def set_setting(key, value):
+    """Stage a setting change; the caller commits. A value of None removes the setting."""
+    row = db.session.get(Setting, key)
+    if value is None:
+        if row is not None:
+            db.session.delete(row)
+        return
+    if row is None:
+        row = Setting(key=key)
+        db.session.add(row)
+    row.value = value
+
+
+def offsite_enabled():
+    return get_setting('offsite_enabled', '0') == '1'
+
+
+def ensure_schema():
+    """Create new tables and add columns introduced after the first deploy. Safe to rerun."""
+    db.create_all()
+    columns = {c['name'] for c in sa_inspect(db.engine).get_columns('events')}
+    if 'is_offsite' not in columns:
+        with db.engine.begin() as conn:
+            conn.execute(sa_text(
+                'ALTER TABLE events ADD COLUMN is_offsite BOOLEAN NOT NULL DEFAULT 0'))
+        app.logger.info('Added events.is_offsite column.')
 
 
 @login_manager.user_loader
@@ -376,10 +441,10 @@ def _event_summary(event):
         f"Date: {when}",
         f"Duration: {event.duration_hours:g} hours" if event.duration_hours else None,
         f"Guests: {event.guest_count}" if event.guest_count else None,
+        f"Location: Off-site at {event.location}" if event.is_offsite and event.location else None,
     ]
-    layout = event.layout_info()
-    if layout:
-        lines.append(f"Table layout: {layout['label']} ({layout['seats']} seats)")
+    if not event.is_offsite and event.layout_text():
+        lines.append(f"Table layout: {event.layout_text()}")
     return "\n".join(l for l in lines if l)
 
 
@@ -427,11 +492,66 @@ EMAIL_TEMPLATES = {
 }
 
 
+EMAIL_KIND_LABELS = {
+    'requested': 'Request received (sent right after a guest submits)',
+    'approved': 'Request approved',
+    'rejected': 'Request declined',
+    'updated': 'Event details changed by an admin',
+    'cancelled': 'Event cancelled (deleted by an admin)',
+}
+
+# Placeholders admins may use in subjects and bodies.
+EMAIL_PLACEHOLDERS = {
+    'name': "Guest's full name",
+    'first_name': "Guest's first name",
+    'title': 'Event title',
+    'date': 'Event date and start time',
+    'summary': 'Block with all event details (type, date, duration, guests, location/layout)',
+}
+_PLACEHOLDER_RE = re.compile(r'\{(\w+)\}')
+EMAIL_SUBJECT_MAX = 200
+EMAIL_BODY_MAX = 10000
+
+
+def get_email_template(kind):
+    """(subject, body, is_custom) for an email kind: the admin's version, or the built-in default."""
+    default_subject, default_body = EMAIL_TEMPLATES[kind]
+    subject = get_setting(f'email_{kind}_subject')
+    body = get_setting(f'email_{kind}_body')
+    return subject or default_subject, body or default_body, bool(subject or body)
+
+
+def unknown_placeholders(text):
+    return sorted({p for p in _PLACEHOLDER_RE.findall(text or '') if p not in EMAIL_PLACEHOLDERS})
+
+
+def fill_placeholders(text, fields):
+    """Swap {placeholder} for its value. Deliberately not str.format, so admin-written text
+    can't reach object attributes; unknown {words} are left as typed."""
+    return _PLACEHOLDER_RE.sub(
+        lambda m: str(fields[m.group(1)]) if m.group(1) in fields else m.group(0), text)
+
+
+def _email_fields(event):
+    when = event.event_date.strftime('%A, %B %d, %Y').replace(' 0', ' ')
+    if event.event_time:
+        when += f" at {fmt_time(event.event_time)}"
+    name = event.submitter_name or ''
+    return {
+        'name': name,
+        'first_name': name.strip().split(' ')[0] if name.strip() else '',
+        'title': event.title,
+        'date': when,
+        'summary': _event_summary(event),
+    }
+
+
 def build_email(event, kind):
     """(to, subject, body) for an email to the submitter. Built up front so it survives a delete."""
-    subject, body = EMAIL_TEMPLATES[kind]
-    fields = {'title': event.title, 'name': event.submitter_name, 'summary': _event_summary(event)}
-    return event.submitter_email, subject.format(**fields), body.format(**fields)
+    subject, body, _ = get_email_template(kind)
+    fields = _email_fields(event)
+    subject = ' '.join(fill_placeholders(subject, fields).split())   # one line, no header breaks
+    return event.submitter_email, subject, fill_placeholders(body, fields)
 
 
 def notify_submitter(event, kind):
@@ -516,9 +636,27 @@ class EventSubmissionForm(FlaskForm):
     # Options are filled in by the browser from /api/availability/slots; validated server-side below.
     event_time = SelectField('Start Time', choices=[], validate_choice=False,
                              validators=[DataRequired(message='Please choose a start time.')])
-    location = StringField('Location / Room', validators=[Length(max=200)])
+
+    # Shown only when an admin has turned on off-site events in Settings.
+    venue_type = RadioField('Where will your event be?', choices=[
+        ('onsite', 'At Coco Cafe'),
+        ('offsite', 'Off-site (we cater at your location)'),
+    ], default='onsite', validate_choice=False)
+    location = StringField('Event address', validators=[Length(max=200)])
 
     layout_choice = RadioField('Table Layout', choices=[(k, k) for k in LAYOUTS], validate_choice=False)
+
+    def is_offsite(self):
+        """True only if the guest chose off-site AND the option is currently enabled."""
+        if self.venue_type.data != 'offsite':
+            return False
+        if not hasattr(self, '_offsite_enabled'):
+            self._offsite_enabled = offsite_enabled()
+        return self._offsite_enabled
+
+    def validate_location(self, field):
+        if self.is_offsite() and not (field.data or '').strip():
+            raise ValidationError('Please enter the address where we should cater your event.')
 
     submitter_name = StringField('Your Name', validators=[DataRequired(), Length(max=120)])
     submitter_email = StringField('Your Email', validators=[DataRequired(), Length(max=120)])
@@ -549,9 +687,13 @@ class EventSubmissionForm(FlaskForm):
                 'That date and time is not available for the selected duration. Please pick another.')
 
     def validate_layout_choice(self, field):
+        if self.is_offsite():
+            return                      # no table layout for off-site events
         key = field.data
+        if key == LAYOUT_UNSURE:
+            return
         if key not in LAYOUTS:
-            raise ValidationError('Please choose a table layout.')
+            raise ValidationError('Please choose a table layout (or "Not sure yet").')
         guests = self.guest_count.data
         if guests and LAYOUTS[key]['group'] != layout_group_for(guests):
             raise ValidationError('That layout is not available for your guest count. Please choose another.')
@@ -569,10 +711,14 @@ class AdminEventForm(FlaskForm):
     duration_hours = SelectField('Duration', choices=DURATION_CHOICES, validators=[DataRequired()])
     event_date = DateField('Event Date', validators=[DataRequired()])
     event_time = StringField('Start Time', validators=[DataRequired()])
+    is_offsite = BooleanField("Off-site event (we cater at the guest's location)")
     layout_choice = SelectField('Table Layout', choices=[
+        ('', '— None (off-site event) —'),
+        (LAYOUT_UNSURE, f'{LAYOUT_UNSURE_LABEL} (any guest count)'),
+    ] + [
         (k, f"{v['label']} ({v['seats']} seats, {'up to 35' if v['group'] == '35' else '36-50'} guests)")
         for k, v in LAYOUTS.items()])
-    location = StringField('Location / Room', validators=[Length(max=200)])
+    location = StringField('Location / Address', validators=[Length(max=200)])
     submitter_name = StringField('Name', validators=[DataRequired(), Length(max=120)])
     submitter_email = StringField('Email', validators=[DataRequired(), Length(max=120)])
     submitter_phone = StringField('Phone', validators=[Optional(), Length(max=30)])
@@ -583,9 +729,17 @@ class AdminEventForm(FlaskForm):
         if not parse_hhmm(field.data):
             raise ValidationError('Enter a start time like 14:30.')
 
+    def validate_location(self, field):
+        if self.is_offsite.data and not (field.data or '').strip():
+            raise ValidationError('Enter the address for this off-site event.')
+
     def validate_layout_choice(self, field):
+        if self.is_offsite.data or field.data == LAYOUT_UNSURE:
+            return
+        if field.data not in LAYOUTS:
+            raise ValidationError('Choose a table layout, "Not sure yet", or tick "Off-site event".')
         guests = self.guest_count.data
-        if guests and field.data in LAYOUTS and LAYOUTS[field.data]['group'] != layout_group_for(guests):
+        if guests and LAYOUTS[field.data]['group'] != layout_group_for(guests):
             raise ValidationError(f'That layout is for {"up to 35" if LAYOUTS[field.data]["group"] == "35" else "36-50"} '
                                   f'guests; pick one that fits {guests}.')
 
@@ -649,6 +803,7 @@ def submit_event():
         else:
             duration = float(form.duration_hours.data)
             price = calculate_price(form.guest_count.data, duration)
+            offsite = form.is_offsite()
             event = Event(
                 title=form.title.data,
                 event_type=(form.event_type_other.data.strip()
@@ -661,8 +816,9 @@ def submit_event():
                 event_time=parse_hhmm(form.event_time.data),
                 duration_hours=duration,
                 guest_count=form.guest_count.data,
-                location=form.location.data,
-                layout_choice=form.layout_choice.data,
+                is_offsite=offsite,
+                location=((form.location.data or '').strip() or None) if offsite else None,
+                layout_choice=None if offsite else form.layout_choice.data,
                 status='pending',
                 **price,
             )
@@ -673,12 +829,16 @@ def submit_event():
             session['thanks_name'] = (event.submitter_name or '').strip().split(' ')[0]
             return redirect(url_for('thank_you'))
 
-    layouts_by_group = {'35': [], '50': []}
-    for key, info in LAYOUTS.items():
-        layouts_by_group[info['group']].append((key, info))
+    # "Not sure yet" goes last in each group.
+    for group, items in layouts_by_group.items():
+        items.append((LAYOUT_UNSURE, {
+            'group': group, 'label': LAYOUT_UNSURE_LABEL,
+            'seats': group_max_seats(group), 'image': LAYOUT_UNSURE_IMAGE,
+        }))
     return render_template(
         'submit.html', form=form, max_capacity=MAX_GUEST_CAPACITY,
         layouts_by_group=layouts_by_group, small_group_max=LAYOUT_SMALL_GROUP_MAX,
+        offsite_enabled=offsite_enabled(),
         turnstile_site_key=app.config['TURNSTILE_SITE_KEY'],
         turnstile_action=TURNSTILE_ACTION,
     ), response_status
@@ -900,7 +1060,8 @@ def api_events():
                 'event_type': e.event_type or '',
                 'guest_count': e.guest_count or 0,
                 'duration_hours': e.duration_hours or 0,
-                'layout_label': f"{layout['label']} ({layout['seats']} seats)" if layout else '',
+                'is_offsite': bool(e.is_offsite),
+                'layout_label': e.layout_text(),
                 'layout_image': url_for('static', filename=layout['image']) if layout else '',
                 'grand_total': float(e.grand_total) if e.grand_total is not None else None,
                 'deposit_amount': float(e.deposit_amount) if e.deposit_amount is not None else None,
@@ -957,7 +1118,7 @@ def reject_event(event_id):
 
 # Fields whose change is worth telling the guest about.
 _GUEST_FACING = ('title', 'event_type', 'event_date', 'event_time', 'duration_hours',
-                 'guest_count', 'layout_choice', 'location')
+                 'guest_count', 'layout_choice', 'location', 'is_offsite')
 
 
 def _email_note(address, what):
@@ -997,6 +1158,7 @@ def edit_event(event_id):
     if request.method == 'GET':
         form.event_time.data = event.event_time.strftime('%H:%M') if event.event_time else ''
         form.duration_hours.data = f'{event.duration_hours:g}' if event.duration_hours else '1'
+        form.layout_choice.data = event.layout_choice or ''
         form.notify.data = True
 
     if form.validate_on_submit():
@@ -1009,7 +1171,8 @@ def edit_event(event_id):
             event.duration_hours = float(form.duration_hours.data)
             event.event_date = form.event_date.data
             event.event_time = parse_hhmm(form.event_time.data)
-            event.layout_choice = form.layout_choice.data
+            event.is_offsite = bool(form.is_offsite.data)
+            event.layout_choice = None if event.is_offsite else form.layout_choice.data
             event.location = (form.location.data or '').strip() or None
             event.submitter_name = form.submitter_name.data.strip()
             event.submitter_email = form.submitter_email.data.strip()
@@ -1121,6 +1284,81 @@ def delete_date_override(override_id):
     return redirect(url_for('admin_availability'))
 
 
+# --- Settings: off-site option and email wording -----------------------------
+
+def _render_settings(drafts=None, errors=None, open_kind=None):
+    templates = []
+    for kind in EMAIL_TEMPLATES:
+        subject, body, is_custom = get_email_template(kind)
+        if drafts and kind in drafts:
+            subject, body = drafts[kind]
+        templates.append({
+            'kind': kind, 'label': EMAIL_KIND_LABELS[kind], 'subject': subject, 'body': body,
+            'is_custom': is_custom, 'errors': (errors or {}).get(kind, []),
+        })
+    return render_template(
+        'admin_settings.html', offsite_enabled=offsite_enabled(), templates=templates,
+        placeholders=EMAIL_PLACEHOLDERS, email_ready=email_configured(), open_kind=open_kind,
+        subject_max=EMAIL_SUBJECT_MAX, body_max=EMAIL_BODY_MAX,
+    )
+
+
+@app.route('/admin/settings', methods=['GET', 'POST'])
+@login_required
+def admin_settings():
+    if request.method == 'GET':
+        return _render_settings(open_kind=request.args.get('open'))
+
+    action = request.form.get('action')
+    if action == 'offsite':
+        enabled = request.form.get('offsite_enabled') == 'on'
+        set_setting('offsite_enabled', '1' if enabled else '0')
+        db.session.commit()
+        flash('Off-site events are now ' + ('offered on the request form.' if enabled
+                                            else 'hidden from the request form.'), 'success')
+        return redirect(url_for('admin_settings'))
+
+    if action == 'email':
+        kind = request.form.get('kind')
+        if kind not in EMAIL_TEMPLATES:
+            abort(400)
+        if request.form.get('reset') == '1':
+            set_setting(f'email_{kind}_subject', None)
+            set_setting(f'email_{kind}_body', None)
+            db.session.commit()
+            flash(f'Restored the default "{kind}" email.', 'success')
+            return redirect(url_for('admin_settings', open=kind))
+
+        subject = ' '.join((request.form.get('subject') or '').split())
+        body = (request.form.get('body') or '').replace('\r\n', '\n').strip()
+        errors = []
+        if not subject:
+            errors.append('The subject cannot be empty.')
+        if not body:
+            errors.append('The message cannot be empty.')
+        if len(subject) > EMAIL_SUBJECT_MAX:
+            errors.append(f'Keep the subject under {EMAIL_SUBJECT_MAX} characters.')
+        if len(body) > EMAIL_BODY_MAX:
+            errors.append(f'Keep the message under {EMAIL_BODY_MAX} characters.')
+        unknown = unknown_placeholders(subject + '\n' + body)
+        if unknown:
+            errors.append('Unknown placeholder(s): ' + ', '.join('{' + p + '}' for p in unknown)
+                          + '. Use only the placeholders listed on this page.')
+        if errors:
+            return _render_settings(drafts={kind: (subject, body)}, errors={kind: errors},
+                                    open_kind=kind), 400
+
+        default_subject, default_body = EMAIL_TEMPLATES[kind]
+        # Store only what differs from the default, so future default improvements still apply.
+        set_setting(f'email_{kind}_subject', None if subject == default_subject else subject)
+        set_setting(f'email_{kind}_body', None if body == default_body.strip() else body)
+        db.session.commit()
+        flash(f'Saved the "{kind}" email.', 'success')
+        return redirect(url_for('admin_settings', open=kind))
+
+    abort(400)
+
+
 # --- Admin accounts -----------------------------------------------------------
 
 @app.route('/admin/manage', methods=['GET', 'POST'])
@@ -1150,7 +1388,7 @@ def manage_admins():
 @app.cli.command('init-db')
 def init_db_cli():
     """Create all database tables and seed default hours. Run: flask init-db"""
-    db.create_all()
+    ensure_schema()
     ensure_default_weekly_hours()
     print('Database tables created (and default weekly hours seeded if none existed).')
 
@@ -1181,6 +1419,15 @@ def create_admin_cli():
     db.session.add(admin)
     db.session.commit()
     print(f'Admin "{username}" created.')
+
+
+# Apply schema additions (settings table, events.is_offsite) on startup so a redeploy
+# doesn't need a manual migration. Failures are logged; `flask init-db` does the same.
+with app.app_context():
+    try:
+        ensure_schema()
+    except Exception:
+        app.logger.exception('Could not check/update the database schema on startup.')
 
 
 if __name__ == '__main__':

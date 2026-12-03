@@ -46,6 +46,11 @@
           {{ form.location(class=cls(form.location)) }}{{ errors(form.location) }}
         </div>
       </div>
+      <div class="form-check mb-3">
+        {{ form.is_offsite(class="form-check-input", id="is_offsite") }}
+        {{ form.is_offsite.label(class="form-check-label", for="is_offsite") }}
+        <div class="form-text mt-0">For off-site events, put the full address in Location and no table layout is used.</div>
+      </div>
       <div class="mb-2">
         {{ form.description.label(class="form-label") }}
         {{ form.description(class=cls(form.description), rows=3) }}
@@ -141,26 +146,37 @@
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/js/bootstrap.bundle.min.js" integrity="sha384-FKyoEForCGlyvwx9Hj09JcYn3nv7wiPVlz7YYwJrWVcXK/BmnVDxM+D2scQbITxI" crossorigin="anonymous"></script>
   <script>
     // Show the chosen layout's picture and grey out layouts that don't fit the guest count.
+    // Off-site events use no layout: only "None (off-site)" can be picked while the box is ticked.
     (function () {
       const images = {{ layouts | tojson }};
       const base = "{{ url_for('static', filename='') }}";
+      const unsureImage = "{{ url_for('static', filename='img/layout-unsure.svg') }}";
       const sel = document.getElementById('layout_choice');
       const guests = document.getElementById('guest_count');
       const thumb = document.getElementById('layout-thumb');
+      const offsite = document.getElementById('is_offsite');
       function sync() {
+        const off = offsite.checked;
         const g = parseInt(guests.value, 10);
         const group = g ? (g <= 35 ? '35' : '50') : null;
-        for (const opt of sel.options) opt.disabled = group && images[opt.value].group !== group;
-        if (sel.selectedOptions[0] && sel.selectedOptions[0].disabled) {
+        for (const opt of sel.options) {
+          const info = images[opt.value];
+          if (opt.value === '') opt.disabled = !off;            // "None" only for off-site
+          else if (off) opt.disabled = true;                    // off-site: no real layout
+          else opt.disabled = !!(group && info && info.group !== group);   // "Not sure yet" always fits
+        }
+        if (off) sel.value = '';
+        else if (!sel.selectedOptions[0] || sel.selectedOptions[0].disabled) {
           const first = [...sel.options].find(o => !o.disabled);
           if (first) sel.value = first.value;
         }
         const info = images[sel.value];
-        thumb.src = info ? base + info.image : '';
-        thumb.hidden = !info;
+        thumb.src = info ? base + info.image : (sel.value === 'unsure' ? unsureImage : '');
+        thumb.hidden = !thumb.getAttribute('src');
       }
       sel.addEventListener('change', sync);
       guests.addEventListener('input', sync);
+      offsite.addEventListener('change', sync);
       sync();
     })();
   </script>
