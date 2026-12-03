@@ -428,10 +428,24 @@ def event_conflicts(event):
     span = event.start_end()
     if not span:
         return []
-    others = Event.query.filter(
-        Event.status == 'approved', Event.event_date == event.event_date, Event.id != event.id
-    ).all()
-    return others
+    if not mult_events_enabled():
+        others = Event.query.filter(
+            Event.status == 'approved', Event.event_date == event.event_date, Event.id != event.id
+        ).all()
+        return others
+    else:
+        others = Event.query.filter(
+            Event.status == 'approved', Event.event_date == event.event_date, Event.id != event.id
+        ).all()
+        event_start, event_end = event.start_end()
+        time_conflicts = []
+        for other in others:
+            other_start, other_end = other.start_end()
+            #check if event time overlaps exist
+            if event_start < other_end and event_end > other_start:
+                time_conflicts.append(other)
+        return time_conflicts
+
 
 
 # ---------------------------------------------------------------------------
@@ -1099,7 +1113,7 @@ def admin_pending_count():
 def approve_event(event_id):
     event = Event.query.get_or_404(event_id)
     clash = event_conflicts(event)
-    if clash and not mult_events_enabled():
+    if clash:
         flash(f'Cannot approve "{event.title}": it overlaps the approved event "{clash[0].title}".', 'error')
         return redirect(url_for('admin_pending'))
     event.status = 'approved'
@@ -1216,6 +1230,10 @@ def edit_event(event_id):
             db.session.rollback()
             form.event_date.errors.append(
                 f'"{clash[0].title}" is already approved for that day. Pick another date.')
+        elif clash and mult_events_enabled():
+            db.session.rollback()
+            form.event_time.errors.append(
+                f'"{clash[0].title}" is already approved for that time. Pick another time.')
         else:
             changed = any(getattr(event, f) != before[f] for f in _GUEST_FACING)
             db.session.commit()
