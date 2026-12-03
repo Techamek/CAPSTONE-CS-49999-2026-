@@ -17,20 +17,28 @@
   const $ = (id) => document.getElementById(id);
   const val = (el) => (el && el.value || '').trim();
 
+  // A step marked data-skip (the table layout, for off-site events) is passed over.
+  const skipped = (i) => steps[i].hasAttribute('data-skip');
+  // Nearest step from `i` in direction `dir` (+1 / -1) that isn't skipped, or -1.
+  function nearest(i, dir) {
+    while (i >= 0 && i < total && skipped(i)) i += dir;
+    return i >= 0 && i < total ? i : -1;
+  }
+  const lastStep = () => nearest(total - 1, -1);
+
   // ---- progress dots ----------------------------------------------------------
   const dots = steps.map((_, i) => {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'wizard-dot';
     b.setAttribute('role', 'tab');
-    b.setAttribute('aria-label', `Step ${i + 1} of ${total}`);
     b.addEventListener('click', () => goTo(i));
     dotsWrap.appendChild(b);
     return b;
   });
 
   function render(direction) {
-    steps.forEach((s, i) => {
+    if (direction) steps.forEach((s, i) => {   // no direction: just refresh dots and buttons
       s.classList.remove('active', 'from-left');
       if (i === current) {
         void s.offsetWidth;  // restart the slide animation
@@ -38,29 +46,35 @@
         if (direction === 'back') s.classList.add('from-left');
       }
     });
+    const shown = steps.map((_, i) => i).filter((i) => !skipped(i));
     dots.forEach((d, i) => {
+      d.hidden = skipped(i);
+      d.setAttribute('aria-label', `Step ${shown.indexOf(i) + 1} of ${shown.length}`);
       d.classList.toggle('active', i === current);
       d.classList.toggle('done', i !== current && i <= furthest);
       d.setAttribute('aria-selected', i === current ? 'true' : 'false');
     });
-    if (steps[current].dataset.step === '4' && typeof syncLayout === 'function') syncLayout();
-    if (steps[current].dataset.step === '6' && typeof window.renderTurnstileWidget === 'function') {
+    if (direction && steps[current].dataset.step === '4' && typeof syncLayout === 'function') syncLayout();
+    if (direction && steps[current].dataset.step === '6' && typeof window.renderTurnstileWidget === 'function') {
       window.renderTurnstileWidget();
     }
-    backBtn.style.visibility = current === 0 ? 'hidden' : 'visible';
-    nextBtn.textContent = current === total - 1 ? 'Submit Request' : 'Next';
+    backBtn.style.visibility = nearest(current - 1, -1) === -1 ? 'hidden' : 'visible';
+    nextBtn.textContent = current === lastStep() ? 'Submit Request' : 'Next';
 
     const card = form.querySelector('.wizard-card');
-    if (card && card.getBoundingClientRect().top < 0) {
+    if (direction && card && card.getBoundingClientRect().top < 0) {
       card.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   }
 
   function goTo(target) {
-    if (target === current || target < 0 || target >= total || submitting) return;
+    if (target < 0 || target >= total || submitting) return;
+    target = nearest(target, target < current ? -1 : 1);   // land on a step that isn't skipped
+    if (target === -1 || target === current) return;
     if (target > current) {
       // Moving forward: every step in between must be valid.
       for (let i = current; i < target; i++) {
+        if (skipped(i)) continue;
         if (!validateStep(i)) { if (i !== current) { current = i; render('back'); } return; }
       }
     }
@@ -107,6 +121,10 @@
       const g = Number(val(guests));
       const max = Number(guests.getAttribute('max')) || 50;
       if (!Number.isInteger(g) || g < 1 || g > max) ok = fail(guests, `Enter a number of guests from 1 to ${max}.`);
+      const offsite = form.querySelector('input[name="venue_type"]:checked');
+      if (offsite && offsite.value === 'offsite' && !val($('location'))) {
+        ok = fail($('location'), 'Please enter the address where we should cater your event.');
+      }
     }
 
     if (n === 2) {
@@ -150,8 +168,9 @@
 
   // ---- buttons and keyboard -------------------------------------------------
   nextBtn.addEventListener('click', () => {
-    if (current < total - 1) { goTo(current + 1); return; }
+    if (current < lastStep()) { goTo(current + 1); return; }
     for (let i = 0; i < total; i++) {
+      if (skipped(i)) continue;
       if (!validateStep(i)) { if (i !== current) { current = i; render('back'); } return; }
     }
     submitting = true;
@@ -252,8 +271,11 @@
     setTimeout(() => { email.focus(); email.select(); }, 320);
   });
 
+  // On-site / off-site switch on step 1 adds or removes the layout step: refresh the dots.
+  document.addEventListener('wizard:steps-changed', () => render());
+
   // ---- start: jump to the first step with a server-side error, if any --------
-  const errorStep = steps.findIndex((s) => s.querySelector('.error'));
+  const errorStep = steps.findIndex((s, i) => !skipped(i) && s.querySelector('.error'));
   if (errorStep > 0) { current = errorStep; furthest = total - 1; }
   render('next');
 })();

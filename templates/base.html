@@ -28,6 +28,7 @@
         </a>
         <a href="{{ url_for('admin_availability') }}">Availability</a>
         <a href="{{ url_for('manage_admins') }}">Manage Admins</a>
+        <a href="{{ url_for('admin_settings') }}">Settings</a>
         <a href="{{ url_for('admin_logout') }}">Log Out ({{ current_user.username }})</a>
       {% else %}
         <a href="{{ url_for('admin_login') }}">Admin Login</a>
