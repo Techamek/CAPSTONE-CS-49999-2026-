@@ -310,6 +310,10 @@ def offsite_enabled():
     return get_setting('offsite_enabled', '0') == '1'
 
 
+def mult_events_enabled():
+    return get_setting('allow_mult_events', '0') == '1'
+
+
 def ensure_schema():
     """Create new tables and add columns introduced after the first deploy. Safe to rerun."""
     db.create_all()
@@ -397,8 +401,8 @@ class Availability:
         length = timedelta(hours=duration_hours)
         now = datetime.now()
         busy = self.busy.get(d, [])
-        #Event exists on date, cannot schedule
-        if busy:
+        # Event exists on date and multiple events are disabled.
+        if busy and not mult_events_enabled():
             return []
         out = []
         t = datetime.combine(d, win[0])
@@ -424,10 +428,27 @@ def event_conflicts(event):
     span = event.start_end()
     if not span:
         return []
-    others = Event.query.filter(
-        Event.status == 'approved', Event.event_date == event.event_date, Event.id != event.id
-    ).all()
-    return others
+    if not mult_events_enabled():
+        others = Event.query.filter(
+            Event.status == 'approved', Event.event_date == event.event_date, Event.id != event.id
+        ).all()
+        return others
+    else:
+        others = Event.query.filter(
+            Event.status == 'approved', Event.event_date == event.event_date, Event.id != event.id
+        ).all()
+        event_start, event_end = event.start_end()
+        time_conflicts = []
+        for other in others:
+            other_span = other.start_end()
+            if other_span is None:
+                continue
+            other_start, other_end = other_span
+            #check if event time overlaps exist
+            if event_start < other_end and event_end > other_start:
+                time_conflicts.append(other)
+        return time_conflicts
+
 
 
 # ---------------------------------------------------------------------------
@@ -1142,7 +1163,14 @@ def admin_events():
     approved = Event.query.filter_by(status='approved')
     upcoming = approved.filter(Event.event_date >= today).order_by(Event.event_date, Event.event_time).all()
     past = approved.filter(Event.event_date < today).order_by(Event.event_date.desc()).all()
-    return render_template('admin_events.html', upcoming=upcoming, past=past, layouts=LAYOUTS)
+    allow_mult_events = mult_events_enabled()
+    return render_template(
+        'admin_events.html',
+        upcoming=upcoming,
+        past=past,
+        layouts=LAYOUTS,
+        allow_mult_events=allow_mult_events,
+    )
 
 
 @app.route('/admin/events/auto-delete', methods=['POST'])
@@ -1153,6 +1181,19 @@ def set_auto_delete_old_events():
         flash('Automatic deletion enabled.', 'success')
     else:
         flash('Automatic deletion disabled.', 'success')
+    return redirect(url_for('admin_events'))
+
+
+@app.route('/admin/events/enable-multiple-events-per-day', methods=['POST'])
+@login_required
+def enable_mult_events_per_day():
+    enabled = request.form.get('allow_mult_events') == 'on'
+    set_setting('allow_mult_events', '1' if enabled else '0')
+    db.session.commit()
+    if enabled:
+        flash('Multiple events per day enabled.', 'success')
+    else:
+        flash('Multiple events per day disabled.', 'success')
     return redirect(url_for('admin_events'))
 
 
@@ -1186,10 +1227,14 @@ def edit_event(event_id):
             for key, value in calculate_price(event.guest_count, event.duration_hours).items():
                 setattr(event, key, value)
             clash = event_conflicts(event) if event.status == 'approved' else []
-        if clash:
+        if clash and not mult_events_enabled():
             db.session.rollback()
             form.event_date.errors.append(
                 f'"{clash[0].title}" is already approved for that day. Pick another date.')
+        elif clash and mult_events_enabled():
+            db.session.rollback()
+            form.event_time.errors.append(
+                f'"{clash[0].title}" is already approved for that time. Pick another time.')
         else:
             changed = any(getattr(event, f) != before[f] for f in _GUEST_FACING)
             db.session.commit()
